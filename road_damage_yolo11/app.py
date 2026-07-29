@@ -1,8 +1,15 @@
+import os
 import streamlit as st
 import cv2
 import numpy as np
 from ultralytics import YOLO
 from PIL import Image
+
+# Path absolut ke folder tempat app.py ini berada.
+# Ini penting supaya "best.pt" selalu ketemu, walau app.py
+# ada di dalam subfolder repo (bukan di root).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MODEL_PATH = os.path.join(BASE_DIR, "best.pt")
 
 # =========================================================
 # KONFIGURASI HALAMAN
@@ -75,7 +82,7 @@ def summarize_detections(detections):
 # =========================================================
 @st.cache_resource
 def load_model():
-    return YOLO("best.pt")
+    return YOLO(MODEL_PATH)
 
 
 model = load_model()
