@@ -4,3 +4,6 @@ pillow
 ultralytics
 torch
 torchvision
+folium
+streamlit-folium
+streamlit-js-eval
