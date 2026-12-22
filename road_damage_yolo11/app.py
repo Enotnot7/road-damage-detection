@@ -18,7 +18,7 @@ MODEL_PATH = os.path.join(BASE_DIR, "best.pt")
 st.set_page_config(
     page_title="Deteksi & Segmentasi Kerusakan Jalan (YOLOv11-Seg)",
     page_icon="🛣️",
-    layout="centered",
+    layout="wide",
 )
 
 # =========================================================
@@ -142,42 +142,70 @@ def process_image(image, conf_threshold):
 # =========================================================
 # UI STREAMLIT
 # =========================================================
-st.markdown(
-    """
-    <style>
-    .block-container {max-width: 760px; padding-top: 4rem;}
-    h1 {text-align: center; font-weight: 800; letter-spacing: -0.03em;}
-    .marka {height: 6px; width: 140px; border-radius: 3px; margin: 0 auto 1.5rem;
-            background: repeating-linear-gradient(90deg, #F59E0B 0 36px, transparent 36px 52px);}
-    [data-testid="stImage"] img, [data-testid="stCameraInput"] video {border-radius: 16px;}
-    [data-testid="stFileUploaderDropzone"] {padding: 2.5rem 1rem; border: 2px dashed #D97706;
-            border-radius: 16px; transition: transform .2s ease;}
-    [data-testid="stFileUploaderDropzone"]:hover {transform: translateY(-3px);}
-    @media (prefers-reduced-motion: reduce) {* {transition: none !important;}}
-    </style>
-    <h1>Cek kerusakan jalan</h1>
-    <div class="marka"></div>
-    """,
-    unsafe_allow_html=True,
-)
+st.html("""
+<style>
+.block-container{max-width:1080px;padding-top:4rem}
+.hero{position:relative;overflow:hidden;border-radius:28px;padding:3rem 3rem 5.5rem;color:#fff;
+ background:radial-gradient(circle at 85% 10%,#3b4252 0,#171a21 60%)}
+.hero h1{color:#fff;font-size:clamp(2rem,5vw,3.6rem);line-height:1.08;font-weight:800;padding:0;margin:0 0 1rem;max-width:15ch}
+.hero p{color:#c9ced8;max-width:52ch;margin:0;font-size:1.05rem}
+.road{position:absolute;left:0;right:0;bottom:0;height:56px;background:#0b0d11;border-top:3px solid #e5e7eb}
+.road:after{content:"";position:absolute;left:0;right:0;top:24px;height:6px;
+ background:repeating-linear-gradient(90deg,#FBBF24 0 48px,transparent 48px 80px);animation:jalan 1.6s linear infinite}
+@keyframes jalan{to{background-position:-80px 0}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem;margin:.5rem 0 1rem}
+.card{border-radius:18px;padding:1.25rem;background:rgba(127,127,127,.09);border-top:5px solid var(--c,#F59E0B)}
+.card b{display:block;font-size:1.15rem;margin-bottom:.25rem}
+.card big{display:block;font-size:2.4rem;font-weight:800;color:var(--c,#F59E0B)}
+[data-testid="stImage"] img,[data-testid="stCameraInput"] video{border-radius:18px}
+[data-testid="stFileUploaderDropzone"]{padding:2.5rem 1.5rem;border:2px dashed #F59E0B;border-radius:18px}
+@media (prefers-reduced-motion:reduce){.road:after{animation:none}}
+</style>
+<div class="hero">
+<h1>Deteksi kerusakan jalan dari satu foto</h1>
+<p>Model YOLOv11-Seg menandai area rusak, mengukur luasnya pada gambar, lalu menentukan tingkat keparahannya.</p>
+<div class="road"></div>
+</div>
+""")
 
-sumber = st.segmented_control(
-    "Sumber foto", ["Upload", "Kamera"], default="Upload",
-    label_visibility="collapsed", width="stretch",
-)
 
-if sumber == "Kamera":
-    file_foto = st.camera_input("Arahkan ke jalan, lalu ambil foto", label_visibility="collapsed")
-else:
-    file_foto = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
+def kartu(isi):
+    st.html('<div class="grid">' + "".join(
+        f'<div class="card" style="--c:{warna}">{teks}</div>' for warna, teks in isi) + "</div>")
 
-with st.popover("Sensitivitas", width="stretch"):
-    conf_threshold = st.slider(
-        "Confidence threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.01,
-        help="Turunkan kalau ada kerusakan yang terlewat.",
-    )
+
+st.subheader("Mulai analisis")
+kiri, kanan = st.columns([3, 2], gap="large")
+
+with kanan:
+    with st.container(border=True):
+        sumber = st.segmented_control(
+            "Sumber foto", ["Upload", "Kamera"], default="Upload", width="stretch",
+        )
+        conf_threshold = st.slider(
+            "Confidence threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.01,
+            help="Turunkan kalau ada kerusakan yang terlewat.",
+        )
+
+with kiri:
+    if sumber == "Kamera":
+        file_foto = st.camera_input("Arahkan ke jalan, lalu ambil foto")
+    else:
+        file_foto = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"])
 
 if file_foto is None:
+    st.subheader("Cara kerja")
+    kartu([
+        ("#F59E0B", "<b>1. Ambil foto</b>Upload gambar atau jepret langsung dari kamera."),
+        ("#F59E0B", "<b>2. Segmentasi</b>Model menandai bentuk area yang rusak."),
+        ("#F59E0B", "<b>3. Penilaian</b>Luas area menentukan tingkat keparahan."),
+    ])
+    st.subheader("Arti warna hasil")
+    kartu([
+        ("#4CAF50", "<b>Ringan</b>Lubang di bawah 0,5% luas gambar, retak di bawah 0,3%."),
+        ("#FFC107", "<b>Sedang</b>Lubang 0,5% sampai di bawah 2%, retak 0,3% sampai di bawah 1,5%."),
+        ("#F44336", "<b>Berat</b>Lubang mulai 2% luas gambar, retak mulai 1,5%."),
+    ])
     st.stop()
 
 pil_image = ImageOps.exif_transpose(Image.open(file_foto)).convert("RGB")
@@ -185,25 +213,23 @@ pil_image = ImageOps.exif_transpose(Image.open(file_foto)).convert("RGB")
 with st.spinner("Memproses deteksi..."):
     overlay, summary, detections = process_image(np.array(pil_image), conf_threshold)
 
-tampil_asli = st.toggle("Lihat foto asli")
-st.image(pil_image if tampil_asli else overlay, width="stretch")
+st.subheader("Hasil analisis")
+if summary["total_instance"]:
+    per = summary["per_severity"]
+    kartu([
+        ("#60A5FA", f"Total kerusakan<big>{summary['total_instance']}</big>"),
+        ("#4CAF50", f"Ringan<big>{per['Ringan']}</big>"),
+        ("#FFC107", f"Sedang<big>{per['Sedang']}</big>"),
+        ("#F44336", f"Berat<big>{per['Berat']}</big>"),
+    ])
+else:
+    st.info("Tidak ada kerusakan terdeteksi. Coba turunkan confidence threshold.")
 
-if summary["total_instance"] == 0:
-    st.info("Tidak ada kerusakan terdeteksi. Coba turunkan sensitivitas threshold.")
-    st.stop()
+a, b = st.columns(2)
+a.image(pil_image, caption="Foto asli", width="stretch")
+b.image(overlay, caption="Hasil deteksi", width="stretch")
 
-m1, m2 = st.columns(2)
-m1.metric("Total kerusakan", summary["total_instance"], border=True)
-m2.metric("Keparahan terburuk", summary["severity_keseluruhan"], border=True)
-
-hasil = io.BytesIO()
-Image.fromarray(overlay).save(hasil, format="PNG")
-st.download_button(
-    "Simpan hasil", hasil.getvalue(), file_name="hasil_deteksi.png",
-    mime="image/png", type="primary", width="stretch",
-)
-
-with st.expander("Detail deteksi"):
+if detections:
     st.dataframe(
         [
             {
@@ -215,4 +241,10 @@ with st.expander("Detail deteksi"):
             for d in detections
         ],
         width="stretch",
+    )
+    hasil = io.BytesIO()
+    Image.fromarray(overlay).save(hasil, format="PNG")
+    st.download_button(
+        "Simpan hasil deteksi", hasil.getvalue(), file_name="hasil_deteksi.png",
+        mime="image/png", type="primary", width="stretch",
     )
