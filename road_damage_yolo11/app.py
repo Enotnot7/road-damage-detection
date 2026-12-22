@@ -174,77 +174,104 @@ def kartu(isi):
         f'<div class="card" style="--c:{warna}">{teks}</div>' for warna, teks in isi) + "</div>")
 
 
-st.subheader("Mulai analisis")
-kiri, kanan = st.columns([3, 2], gap="large")
+tab_deteksi, tab_performa = st.tabs(["Deteksi", "Performa model"])
 
-with kanan:
-    with st.container(border=True):
-        sumber = st.segmented_control(
-            "Sumber foto", ["Upload", "Kamera"], default="Upload", width="stretch",
-        )
-        conf_threshold = st.slider(
-            "Confidence threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.01,
-            help="Turunkan kalau ada kerusakan yang terlewat.",
-        )
+with tab_performa:
+    st.subheader("Hasil pada data validasi")
+    st.caption("YOLOv11n-Seg, 100 epoch, 3 kelas. Data validasi: 1.345 gambar, 2.028 objek. "
+               "Angka utama memakai mask (segmentasi).")
+    kartu([
+        ("#F59E0B", "Precision<big>78,2%</big>"),
+        ("#F59E0B", "Recall<big>71,8%</big>"),
+        ("#F59E0B", "mAP@0.5<big>75,3%</big>"),
+        ("#F59E0B", "mAP@0.5:0.95<big>46,3%</big>"),
+    ])
+    st.markdown("**mAP@0.5 per kelas**")
+    st.table([
+        {"Kelas": "Pothole (lubang)", "Box": "77,8%", "Mask": "76,5%"},
+        {"Kelas": "cocodrileSkin (retak kulit buaya)", "Box": "90,9%", "Mask": "88,4%"},
+        {"Kelas": "crack (retak)", "Box": "81,7%", "Mask": "61,1%"},
+        {"Kelas": "Semua kelas", "Box": "83,5%", "Mask": "75,3%"},
+    ])
+    st.info("Retak (crack) paling sulit disegmentasi: skor box 81,7%, tetapi mask 61,1%.")
+    for nama, judul in [("BoxPR_curve.png", "Kurva Precision-Recall (box)"),
+                        ("MaskPR_curve.png", "Kurva Precision-Recall (mask)")]:
+        jalur = os.path.join(BASE_DIR, nama)
+        if os.path.exists(jalur):
+            st.image(jalur, caption=judul, width="stretch")
 
-with kiri:
-    if sumber == "Kamera":
-        file_foto = st.camera_input("Arahkan ke jalan, lalu ambil foto")
+with tab_deteksi:
+    st.subheader("Mulai analisis")
+    kiri, kanan = st.columns([3, 2], gap="large")
+
+    with kanan:
+        with st.container(border=True):
+            sumber = st.segmented_control(
+                "Sumber foto", ["Upload", "Kamera"], default="Upload", width="stretch",
+            )
+            conf_threshold = st.slider(
+                "Confidence threshold", min_value=0.1, max_value=0.9, value=0.38, step=0.01,
+                help="Turunkan kalau ada kerusakan yang terlewat.",
+            )
+
+    with kiri:
+        if sumber == "Kamera":
+            file_foto = st.camera_input("Arahkan ke jalan, lalu ambil foto")
+        else:
+            file_foto = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"])
+
+    if file_foto is None:
+        st.subheader("Cara kerja")
+        kartu([
+            ("#F59E0B", "<b>1. Ambil foto</b>Upload gambar atau jepret langsung dari kamera."),
+            ("#F59E0B", "<b>2. Segmentasi</b>Model menandai bentuk area yang rusak."),
+            ("#F59E0B", "<b>3. Penilaian</b>Luas area menentukan tingkat keparahan."),
+        ])
+        st.subheader("Arti warna hasil")
+        kartu([
+            ("#4CAF50", "<b>Ringan</b>Lubang di bawah 0,5% luas gambar, retak di bawah 0,3%."),
+            ("#FFC107", "<b>Sedang</b>Lubang 0,5% sampai di bawah 2%, retak 0,3% sampai di bawah 1,5%."),
+            ("#F44336", "<b>Berat</b>Lubang mulai 2% luas gambar, retak mulai 1,5%. Kulit buaya memakai batas lubang."),
+        ])
+        st.stop()
+
+    pil_image = ImageOps.exif_transpose(Image.open(file_foto)).convert("RGB")
+
+    with st.spinner("Memproses deteksi..."):
+        overlay, summary, detections = process_image(np.array(pil_image), conf_threshold)
+
+    st.subheader("Hasil analisis")
+    if summary["total_instance"]:
+        per = summary["per_severity"]
+        kartu([
+            ("#60A5FA", f"Total kerusakan<big>{summary['total_instance']}</big>"),
+            ("#4CAF50", f"Ringan<big>{per['Ringan']}</big>"),
+            ("#FFC107", f"Sedang<big>{per['Sedang']}</big>"),
+            ("#F44336", f"Berat<big>{per['Berat']}</big>"),
+        ])
     else:
-        file_foto = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"])
+        st.info("Tidak ada kerusakan terdeteksi. Coba turunkan confidence threshold.")
 
-if file_foto is None:
-    st.subheader("Cara kerja")
-    kartu([
-        ("#F59E0B", "<b>1. Ambil foto</b>Upload gambar atau jepret langsung dari kamera."),
-        ("#F59E0B", "<b>2. Segmentasi</b>Model menandai bentuk area yang rusak."),
-        ("#F59E0B", "<b>3. Penilaian</b>Luas area menentukan tingkat keparahan."),
-    ])
-    st.subheader("Arti warna hasil")
-    kartu([
-        ("#4CAF50", "<b>Ringan</b>Lubang di bawah 0,5% luas gambar, retak di bawah 0,3%."),
-        ("#FFC107", "<b>Sedang</b>Lubang 0,5% sampai di bawah 2%, retak 0,3% sampai di bawah 1,5%."),
-        ("#F44336", "<b>Berat</b>Lubang mulai 2% luas gambar, retak mulai 1,5%."),
-    ])
-    st.stop()
+    a, b = st.columns(2)
+    a.image(pil_image, caption="Foto asli", width="stretch")
+    b.image(overlay, caption="Hasil deteksi", width="stretch")
 
-pil_image = ImageOps.exif_transpose(Image.open(file_foto)).convert("RGB")
-
-with st.spinner("Memproses deteksi..."):
-    overlay, summary, detections = process_image(np.array(pil_image), conf_threshold)
-
-st.subheader("Hasil analisis")
-if summary["total_instance"]:
-    per = summary["per_severity"]
-    kartu([
-        ("#60A5FA", f"Total kerusakan<big>{summary['total_instance']}</big>"),
-        ("#4CAF50", f"Ringan<big>{per['Ringan']}</big>"),
-        ("#FFC107", f"Sedang<big>{per['Sedang']}</big>"),
-        ("#F44336", f"Berat<big>{per['Berat']}</big>"),
-    ])
-else:
-    st.info("Tidak ada kerusakan terdeteksi. Coba turunkan confidence threshold.")
-
-a, b = st.columns(2)
-a.image(pil_image, caption="Foto asli", width="stretch")
-b.image(overlay, caption="Hasil deteksi", width="stretch")
-
-if detections:
-    st.dataframe(
-        [
-            {
-                "Kelas": d["class"],
-                "Severity": d["severity"],
-                "Luas Area (%)": d["area_percent"],
-                "Confidence": d["confidence"],
-            }
-            for d in detections
-        ],
-        width="stretch",
-    )
-    hasil = io.BytesIO()
-    Image.fromarray(overlay).save(hasil, format="PNG")
-    st.download_button(
-        "Simpan hasil deteksi", hasil.getvalue(), file_name="hasil_deteksi.png",
-        mime="image/png", type="primary", width="stretch",
-    )
+    if detections:
+        st.dataframe(
+            [
+                {
+                    "Kelas": d["class"],
+                    "Severity": d["severity"],
+                    "Luas Area (%)": d["area_percent"],
+                    "Confidence": d["confidence"],
+                }
+                for d in detections
+            ],
+            width="stretch",
+        )
+        hasil = io.BytesIO()
+        Image.fromarray(overlay).save(hasil, format="PNG")
+        st.download_button(
+            "Simpan hasil deteksi", hasil.getvalue(), file_name="hasil_deteksi.png",
+            mime="image/png", type="primary", width="stretch",
+        )
