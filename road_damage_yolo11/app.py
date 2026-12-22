@@ -1,9 +1,10 @@
+import io
 import os
 import streamlit as st
 import cv2
 import numpy as np
 from ultralytics import YOLO
-from PIL import Image
+from PIL import Image, ImageOps
 
 # Path absolut ke folder tempat app.py ini berada.
 # Ini penting supaya "best.pt" selalu ketemu, walau app.py
@@ -17,7 +18,7 @@ MODEL_PATH = os.path.join(BASE_DIR, "best.pt")
 st.set_page_config(
     page_title="Deteksi & Segmentasi Kerusakan Jalan (YOLOv11-Seg)",
     page_icon="🛣️",
-    layout="wide",
+    layout="centered",
 )
 
 # =========================================================
@@ -144,79 +145,74 @@ def process_image(image, conf_threshold):
 st.markdown(
     """
     <style>
-    .block-container {max-width: 1180px; padding-top: 3.5rem;}
-    h1 {font-weight: 800; letter-spacing: -0.02em;}
-    /* garis marka jalan di bawah judul */
-    .marka {height: 6px; width: 180px; border-radius: 3px; margin: 0 0 1.5rem;
+    .block-container {max-width: 760px; padding-top: 4rem;}
+    h1 {text-align: center; font-weight: 800; letter-spacing: -0.03em;}
+    .marka {height: 6px; width: 140px; border-radius: 3px; margin: 0 auto 1.5rem;
             background: repeating-linear-gradient(90deg, #F59E0B 0 36px, transparent 36px 52px);}
-    .stButton button, .stDownloadButton button {transition: transform .2s ease, filter .2s ease;}
-    .stButton button:hover, .stDownloadButton button:hover {transform: translateY(-2px); filter: brightness(1.08);}
-    [data-testid="stImage"] img {border-radius: 12px;}
+    [data-testid="stImage"] img, [data-testid="stCameraInput"] video {border-radius: 16px;}
+    [data-testid="stFileUploaderDropzone"] {padding: 2.5rem 1rem; border: 2px dashed #D97706;
+            border-radius: 16px; transition: transform .2s ease;}
+    [data-testid="stFileUploaderDropzone"]:hover {transform: translateY(-3px);}
     @media (prefers-reduced-motion: reduce) {* {transition: none !important;}}
     </style>
+    <h1>Cek kerusakan jalan</h1>
+    <div class="marka"></div>
     """,
     unsafe_allow_html=True,
 )
 
-st.title("Deteksi kerusakan jalan")
-st.markdown('<div class="marka"></div>', unsafe_allow_html=True)
-st.caption("Upload foto jalan, lalu lihat lokasi kerusakan dan tingkat keparahannya (YOLOv11-Seg). "
-           "Ganti mode terang/gelap lewat menu ⋮ di kanan atas, pilih Settings.")
+sumber = st.segmented_control(
+    "Sumber foto", ["Upload", "Kamera"], default="Upload",
+    label_visibility="collapsed", width="stretch",
+)
 
-col1, col2 = st.columns([2, 3], gap="large")
+if sumber == "Kamera":
+    file_foto = st.camera_input("Arahkan ke jalan, lalu ambil foto", label_visibility="collapsed")
+else:
+    file_foto = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
 
-with col1:
-    with st.container(border=True):
-        uploaded_file = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"])
-        conf_threshold = st.slider(
-            "Confidence threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.01,
-            help="Makin tinggi, hanya deteksi yang makin yakin yang ditampilkan.",
-        )
-        run_button = st.button(
-            "Deteksi kerusakan", type="primary", width="stretch",
-            disabled=uploaded_file is None,
-        )
+with st.popover("Sensitivitas", width="stretch"):
+    conf_threshold = st.slider(
+        "Confidence threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.01,
+        help="Turunkan kalau ada kerusakan yang terlewat.",
+    )
 
-if uploaded_file is None:
-    with col2:
-        st.info("Belum ada foto. Upload gambar jalan untuk mulai.")
+if file_foto is None:
     st.stop()
 
-pil_image = Image.open(uploaded_file).convert("RGB")
+pil_image = ImageOps.exif_transpose(Image.open(file_foto)).convert("RGB")
 
-if not run_button:
-    with col2:
-        st.image(pil_image, caption="Foto asli", width="stretch")
-    st.stop()
-
-with col2, st.spinner("Memproses deteksi..."):
+with st.spinner("Memproses deteksi..."):
     overlay, summary, detections = process_image(np.array(pil_image), conf_threshold)
 
-with col2:
-    tab_hasil, tab_asli = st.tabs(["Hasil deteksi", "Foto asli"])
-    tab_hasil.image(overlay, width="stretch")
-    tab_asli.image(pil_image, width="stretch")
+tampil_asli = st.toggle("Lihat foto asli")
+st.image(pil_image if tampil_asli else overlay, width="stretch")
 
 if summary["total_instance"] == 0:
-    st.info("Tidak ada kerusakan terdeteksi. Coba turunkan confidence threshold.")
+    st.info("Tidak ada kerusakan terdeteksi. Coba turunkan sensitivitas threshold.")
     st.stop()
 
-m1, m2, m3, m4 = st.columns(4)
+m1, m2 = st.columns(2)
 m1.metric("Total kerusakan", summary["total_instance"], border=True)
 m2.metric("Keparahan terburuk", summary["severity_keseluruhan"], border=True)
-m3.metric("Kategori berat", summary["per_severity"]["Berat"], border=True)
-m4.metric("Jenis kerusakan", len(summary["per_class"]), border=True)
 
-st.subheader("Detail deteksi")
-st.dataframe(
-    [
-        {
-            "Kelas": d["class"],
-            "Severity": d["severity"],
-            "Luas Area (%)": d["area_percent"],
-            "Confidence": d["confidence"],
-        }
-        for d in detections
-    ],
-    width="stretch",
+hasil = io.BytesIO()
+Image.fromarray(overlay).save(hasil, format="PNG")
+st.download_button(
+    "Simpan hasil", hasil.getvalue(), file_name="hasil_deteksi.png",
+    mime="image/png", type="primary", width="stretch",
 )
+
+with st.expander("Detail deteksi"):
+    st.dataframe(
+        [
+            {
+                "Kelas": d["class"],
+                "Severity": d["severity"],
+                "Luas Area (%)": d["area_percent"],
+                "Confidence": d["confidence"],
+            }
+            for d in detections
+        ],
+        width="stretch",
+    )
