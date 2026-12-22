@@ -294,36 +294,113 @@ def form_lokasi(berkas, summary, dari_kamera):
         st.rerun()
 
 
-menu = st.segmented_control("Menu", ["Deteksi", "Peta", "Performa model"], default="Deteksi",
+def halaman_performa():
+    ckpt = getattr(model, "ckpt", None) or {}
+    akhir, riwayat = ckpt.get("train_metrics") or {}, ckpt.get("train_results") or {}
+    st.subheader("Performa model")
+    if not akhir:
+        st.warning("File model ini tidak menyimpan data evaluasi.")
+        return
+    jenis = st.segmented_control(
+        "Jenis penilaian", ["Segmentasi (mask)", "Deteksi (box)"],
+        default="Segmentasi (mask)", width="stretch", label_visibility="collapsed",
+    ) or "Segmentasi (mask)"
+    k = "M" if "mask" in jenis else "B"
+    nilai = lambda nama: akhir[f"metrics/{nama}({k})"]
+    p, r = nilai("precision"), nilai("recall")
+    angka = lambda x: f"{x * 100:.1f}%".replace(".", ",")
+    kartu([
+        ("#60A5FA", f"Precision<big>{angka(p)}</big>Dari semua yang ditandai, sebanyak ini benar."),
+        ("#4CAF50", f"Recall<big>{angka(r)}</big>Dari semua kerusakan asli, sebanyak ini ditemukan."),
+        ("#F59E0B", f"F1<big>{angka(2 * p * r / (p + r))}</big>Keseimbangan precision dan recall."),
+        ("#A78BFA", f"mAP@0.5<big>{angka(nilai('mAP50'))}</big>Skor rata-rata pada IoU 0,5."),
+        ("#F472B6", f"mAP@0.5:0.95<big>{angka(nilai('mAP50-95'))}</big>Penilaian yang lebih ketat."),
+    ])
+    st.caption("Diambil langsung dari file model, diukur pada data validasi (bukan data test).")
+
+    if riwayat:
+        st.markdown("#### Proses belajar model")
+        epoch = riwayat["epoch"]
+        t1, t2 = st.tabs(["Skor per epoch", "Loss segmentasi"])
+        t1.line_chart(pd.DataFrame(
+            {n: riwayat[f"metrics/{n}({k})"] for n in ["precision", "recall", "mAP50", "mAP50-95"]},
+            index=epoch), x_label="Epoch", y_label="Skor")
+        t2.line_chart(pd.DataFrame(
+            {"Training": riwayat["train/seg_loss"], "Validasi": riwayat["val/seg_loss"]},
+            index=epoch), x_label="Epoch", y_label="Loss (makin kecil makin baik)")
+
+    if set(CLASS_NAMES.values()) == {"Pothole", "cocodrileSkin", "crack"}:
+        st.markdown("#### Per jenis kerusakan")
+        kelas = ["Pothole", "cocodrileSkin", "crack"]
+        skor = [76.5, 88.4, 61.1] if k == "M" else [77.8, 90.9, 81.7]
+        kiri, kanan = st.columns(2)
+        kiri.caption("mAP@0.5 (%)")
+        kiri.bar_chart(pd.DataFrame({"mAP@0.5": skor}, index=kelas), horizontal=True)
+        kanan.caption("Jumlah objek pada data training")
+        kanan.bar_chart(pd.DataFrame({"Objek": [2757, 550, 3891]}, index=kelas), horizontal=True)
+
+    for nama, judul in [("BoxPR_curve.png", "Kurva Precision-Recall (box)"),
+                        ("MaskPR_curve.png", "Kurva Precision-Recall (mask)"),
+                        ("confusion_matrix_conf038.png", "Confusion matrix (confidence 0,38)")]:
+        jalur = os.path.join(BASE_DIR, nama)
+        if os.path.exists(jalur):
+            st.image(jalur, caption=judul, width="stretch")
+
+
+def halaman_dashboard():
+    st.subheader("Dashboard dan prioritas perbaikan")
+    data = st.session_state.laporan
+    if not data:
+        st.info("Belum ada riwayat. Simpan titik dari menu Deteksi, atau muat CSV di menu Peta.")
+        return
+    df = pd.DataFrame(data)[KOLOM]
+    kartu([
+        ("#60A5FA", f"Laporan<big>{len(df)}</big>"),
+        ("#A78BFA", f"Total kerusakan<big>{int(df.jumlah.sum())}</big>"),
+        ("#F44336", f"Lokasi berat<big>{int((df.keparahan == 'Berat').sum())}</big>"),
+    ])
+
+    urut = {"Berat": 0, "Sedang": 1, "Ringan": 2}
+    antre = (df.assign(tingkat=df.keparahan.map(urut))
+             .sort_values(["tingkat", "jumlah", "waktu"], ascending=[True, False, True])
+             .drop(columns="tingkat").reset_index(drop=True))
+    antre.insert(0, "prioritas", range(1, len(antre) + 1))
+    antre["peta"] = [f"https://www.google.com/maps?q={a},{b}" for a, b in zip(antre.lat, antre.lon)]
+
+    st.markdown("#### Antrean perbaikan")
+    st.caption("Urutan: keparahan terburuk, lalu jumlah kerusakan terbanyak, lalu laporan paling lama.")
+    saring = st.pills("Tampilkan", list(urut), selection_mode="multi", default=list(urut))
+    tampil = antre[antre.keparahan.isin(saring)]
+    st.dataframe(
+        tampil[["prioritas", "nama", "keparahan", "jumlah", "waktu", "peta"]],
+        width="stretch", hide_index=True,
+        column_config={"peta": st.column_config.LinkColumn("Peta", display_text="Buka")},
+    )
+    st.download_button("Unduh antrean (CSV)", antre.to_csv(index=False),
+                       "antrean_perbaikan.csv", "text/csv", type="primary")
+
+    kiri, kanan = st.columns(2)
+    kiri.markdown("#### Per keparahan")
+    kiri.bar_chart(df.keparahan.value_counts().reindex(list(urut), fill_value=0).rename("Laporan"),
+                   y_label="Laporan")
+    kanan.markdown("#### Laporan per hari")
+    kanan.bar_chart(df.waktu.astype(str).str[:10].value_counts().sort_index().rename("Laporan"),
+                    y_label="Laporan")
+
+
+menu = st.segmented_control("Menu", ["Deteksi", "Peta", "Dashboard", "Performa model"], default="Deteksi",
                             label_visibility="collapsed", width="stretch")
+
+if menu == "Dashboard":
+    halaman_dashboard()
+    st.stop()
 
 if menu == "Peta":
     halaman_peta()
     st.stop()
 
 if menu == "Performa model":
-    st.subheader("Hasil pada data validasi")
-    st.caption("YOLOv11n-Seg, 100 epoch, 3 kelas. Data validasi: 1.345 gambar, 2.028 objek. "
-               "Angka utama memakai mask (segmentasi).")
-    kartu([
-        ("#F59E0B", "Precision<big>78,2%</big>"),
-        ("#F59E0B", "Recall<big>71,8%</big>"),
-        ("#F59E0B", "mAP@0.5<big>75,3%</big>"),
-        ("#F59E0B", "mAP@0.5:0.95<big>46,3%</big>"),
-    ])
-    st.markdown("**mAP@0.5 per kelas**")
-    st.table([
-        {"Kelas": "Pothole (lubang)", "Box": "77,8%", "Mask": "76,5%"},
-        {"Kelas": "cocodrileSkin (retak kulit buaya)", "Box": "90,9%", "Mask": "88,4%"},
-        {"Kelas": "crack (retak)", "Box": "81,7%", "Mask": "61,1%"},
-        {"Kelas": "Semua kelas", "Box": "83,5%", "Mask": "75,3%"},
-    ])
-    st.info("Retak (crack) paling sulit disegmentasi: skor box 81,7%, tetapi mask 61,1%.")
-    for nama, judul in [("BoxPR_curve.png", "Kurva Precision-Recall (box)"),
-                        ("MaskPR_curve.png", "Kurva Precision-Recall (mask)")]:
-        jalur = os.path.join(BASE_DIR, nama)
-        if os.path.exists(jalur):
-            st.image(jalur, caption=judul, width="stretch")
+    halaman_performa()
     st.stop()
 
 st.subheader("Mulai analisis")
