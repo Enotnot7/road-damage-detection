@@ -1,10 +1,17 @@
+import html
 import io
 import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import streamlit as st
 import cv2
 import numpy as np
 from ultralytics import YOLO
 from PIL import Image, ImageOps
+import folium
+import pandas as pd
+from streamlit_folium import st_folium
+from streamlit_js_eval import get_geolocation
 
 # Path absolut ke folder tempat app.py ini berada.
 # Ini penting supaya "best.pt" selalu ketemu, walau app.py
@@ -174,9 +181,127 @@ def kartu(isi):
         f'<div class="card" style="--c:{warna}">{teks}</div>' for warna, teks in isi) + "</div>")
 
 
-tab_deteksi, tab_performa = st.tabs(["Deteksi", "Performa model"])
+# =========================================================
+# LOKASI & PETA
+# =========================================================
+WARNA_PETA = {"Ringan": "#4CAF50", "Sedang": "#FFC107", "Berat": "#F44336"}
+KOLOM = ["waktu", "nama", "lat", "lon", "sumber", "keparahan", "jumlah"]
+st.session_state.setdefault("laporan", [])
 
-with tab_performa:
+
+def gps_dari_foto(berkas):
+    """Ambil koordinat GPS dari metadata EXIF foto, None kalau tidak ada."""
+    try:
+        g = Image.open(berkas).getexif().get_ifd(0x8825)
+        derajat = lambda v: float(v[0]) + float(v[1]) / 60 + float(v[2]) / 3600
+        lat, lon = derajat(g[2]), derajat(g[4])
+        lat, lon = (-lat if g[1] == "S" else lat), (-lon if g[3] == "W" else lon)
+        return (lat, lon) if (lat or lon) and abs(lat) <= 90 and abs(lon) <= 180 else None
+    except Exception:
+        return None
+    finally:
+        berkas.seek(0)
+
+
+def buat_peta(titik=None, zoom=17):
+    return folium.Map(location=titik or [-2.5, 118], zoom_start=zoom if titik else 4)
+
+
+def pin(peta, titik, warna, teks):
+    folium.CircleMarker(titik, radius=10, color="#111", weight=2, fill=True,
+                        fill_color=warna, fill_opacity=0.95, popup=teks).add_to(peta)
+
+
+def halaman_peta():
+    st.subheader("Peta kerusakan")
+    with st.expander("Muat laporan yang pernah disimpan (CSV)"):
+        berkas = st.file_uploader("File CSV", type="csv", label_visibility="collapsed")
+        if berkas and st.button("Muat"):
+            try:
+                df = pd.read_csv(berkas)[KOLOM].dropna()
+                df = df[df.keparahan.isin(WARNA_PETA) & df.lat.between(-90, 90) & df.lon.between(-180, 180)]
+                lama = st.session_state.laporan
+                st.session_state.laporan = lama + [r for r in df.to_dict("records") if r not in lama]
+            except (KeyError, ValueError, TypeError):
+                st.error("Format CSV tidak cocok. Pakai file hasil unduhan dari halaman ini.")
+    data = st.session_state.laporan
+    if not data:
+        st.info("Belum ada titik. Deteksi satu foto, lalu simpan lokasinya.")
+        return
+    kartu([(WARNA_PETA[s], f"{s}<big>{sum(d['keparahan'] == s for d in data)}</big>") for s in WARNA_PETA])
+    peta = buat_peta([data[-1]["lat"], data[-1]["lon"]])
+    for d in data:
+        pin(peta, [d["lat"], d["lon"]], WARNA_PETA[d["keparahan"]],
+            html.escape(f"{d['nama']} | {d['keparahan']} | {d['jumlah']} kerusakan | {d['waktu']}"))
+    if len(data) > 1:
+        peta.fit_bounds([[d["lat"], d["lon"]] for d in data], max_zoom=17)
+    st_folium(peta, height=480, use_container_width=True, returned_objects=[], key="peta_semua")
+    df = pd.DataFrame(data)[KOLOM]
+    st.dataframe(df, width="stretch", hide_index=True)
+    st.download_button("Unduh laporan (CSV)", df.to_csv(index=False), "laporan_kerusakan.csv",
+                       "text/csv", type="primary")
+    st.caption("Titik tersimpan selama halaman ini terbuka. Unduh CSV sebelum menutup atau me-refresh.")
+
+
+def form_lokasi(berkas, summary, dari_kamera):
+    st.subheader("Tandai lokasi")
+    kunci = berkas.file_id
+    if dari_kamera:
+        pilihan, awal = ["GPS perangkat", "Klik di peta"], 0
+    else:
+        pilihan = ["GPS foto", "Klik di peta"]
+        awal = 0 if gps_dari_foto(berkas) else 1
+    sumber = st.radio("Sumber lokasi", pilihan, index=awal, horizontal=True, key=f"src{kunci}")
+    titik = None
+    if sumber == "GPS foto":
+        titik = gps_dari_foto(berkas)
+        if not titik:
+            st.warning("Foto ini tidak menyimpan data GPS. Pilih sumber lain.")
+    elif sumber == "GPS perangkat":
+        st.caption("Pakai hanya kalau kamu masih berdiri di lokasi foto. Izinkan akses lokasi.")
+        hasil = get_geolocation(component_key=f"geo{kunci}")
+        if hasil and "coords" in hasil:
+            titik = (hasil["coords"]["latitude"], hasil["coords"]["longitude"])
+            st.caption(f"Akurasi sekitar {hasil['coords']['accuracy']:.0f} meter.")
+        else:
+            st.info("Menunggu lokasi. Kalau tidak muncul, cek izin lokasi di browser.")
+    else:
+        titik = st.session_state.get(f"klik{kunci}")
+
+    warna = WARNA_PETA[summary["severity_keseluruhan"]]
+    peta = buat_peta(list(titik) if titik else None)
+    if titik:
+        pin(peta, list(titik), warna, "Lokasi foto")
+    klik = st_folium(peta, height=360, use_container_width=True,
+                     returned_objects=["last_clicked"], key=f"pilih{kunci}{sumber}")
+    if sumber == "Klik di peta" and klik and klik.get("last_clicked"):
+        baru = (klik["last_clicked"]["lat"], klik["last_clicked"]["lng"])
+        if baru != titik:
+            st.session_state[f"klik{kunci}"] = baru
+            st.rerun()
+
+    nama = st.text_input("Nama jalan / patokan", key=f"nama{kunci}")
+    sudah = st.session_state.get(f"ok{kunci}", False)
+    if st.button("Sudah tersimpan" if sudah else "Simpan ke peta", type="primary",
+                 disabled=sudah or not titik, width="stretch"):
+        st.session_state.laporan.append({
+            "waktu": datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%Y-%m-%d %H:%M"),
+            "nama": nama.strip() or "Tanpa nama",
+            "lat": round(titik[0], 6), "lon": round(titik[1], 6), "sumber": sumber,
+            "keparahan": summary["severity_keseluruhan"], "jumlah": summary["total_instance"],
+        })
+        st.session_state[f"ok{kunci}"] = True
+        st.rerun()
+
+
+menu = st.segmented_control("Menu", ["Deteksi", "Peta", "Performa model"], default="Deteksi",
+                            label_visibility="collapsed", width="stretch")
+
+if menu == "Peta":
+    halaman_peta()
+    st.stop()
+
+if menu == "Performa model":
     st.subheader("Hasil pada data validasi")
     st.caption("YOLOv11n-Seg, 100 epoch, 3 kelas. Data validasi: 1.345 gambar, 2.028 objek. "
                "Angka utama memakai mask (segmentasi).")
@@ -199,79 +324,82 @@ with tab_performa:
         jalur = os.path.join(BASE_DIR, nama)
         if os.path.exists(jalur):
             st.image(jalur, caption=judul, width="stretch")
+    st.stop()
 
-with tab_deteksi:
-    st.subheader("Mulai analisis")
-    kiri, kanan = st.columns([3, 2], gap="large")
+st.subheader("Mulai analisis")
+kiri, kanan = st.columns([3, 2], gap="large")
 
-    with kanan:
-        with st.container(border=True):
-            sumber = st.segmented_control(
-                "Sumber foto", ["Upload", "Kamera"], default="Upload", width="stretch",
-            )
-            conf_threshold = st.slider(
-                "Confidence threshold", min_value=0.1, max_value=0.9, value=0.38, step=0.01,
-                help="Turunkan kalau ada kerusakan yang terlewat.",
-            )
+with kanan:
+    with st.container(border=True):
+        sumber = st.segmented_control(
+            "Sumber foto", ["Upload", "Kamera"], default="Upload", width="stretch",
+        )
+        conf_threshold = st.slider(
+            "Confidence threshold", min_value=0.1, max_value=0.9, value=0.38, step=0.01,
+            help="Turunkan kalau ada kerusakan yang terlewat.",
+        )
 
-    with kiri:
-        if sumber == "Kamera":
-            file_foto = st.camera_input("Arahkan ke jalan, lalu ambil foto")
-        else:
-            file_foto = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"])
-
-    if file_foto is None:
-        st.subheader("Cara kerja")
-        kartu([
-            ("#F59E0B", "<b>1. Ambil foto</b>Upload gambar atau jepret langsung dari kamera."),
-            ("#F59E0B", "<b>2. Segmentasi</b>Model menandai bentuk area yang rusak."),
-            ("#F59E0B", "<b>3. Penilaian</b>Luas area menentukan tingkat keparahan."),
-        ])
-        st.subheader("Arti warna hasil")
-        kartu([
-            ("#4CAF50", "<b>Ringan</b>Lubang di bawah 0,5% luas gambar, retak di bawah 0,3%."),
-            ("#FFC107", "<b>Sedang</b>Lubang 0,5% sampai di bawah 2%, retak 0,3% sampai di bawah 1,5%."),
-            ("#F44336", "<b>Berat</b>Lubang mulai 2% luas gambar, retak mulai 1,5%. Kulit buaya memakai batas lubang."),
-        ])
-        st.stop()
-
-    pil_image = ImageOps.exif_transpose(Image.open(file_foto)).convert("RGB")
-
-    with st.spinner("Memproses deteksi..."):
-        overlay, summary, detections = process_image(np.array(pil_image), conf_threshold)
-
-    st.subheader("Hasil analisis")
-    if summary["total_instance"]:
-        per = summary["per_severity"]
-        kartu([
-            ("#60A5FA", f"Total kerusakan<big>{summary['total_instance']}</big>"),
-            ("#4CAF50", f"Ringan<big>{per['Ringan']}</big>"),
-            ("#FFC107", f"Sedang<big>{per['Sedang']}</big>"),
-            ("#F44336", f"Berat<big>{per['Berat']}</big>"),
-        ])
+with kiri:
+    if sumber == "Kamera":
+        file_foto = st.camera_input("Arahkan ke jalan, lalu ambil foto")
     else:
-        st.info("Tidak ada kerusakan terdeteksi. Coba turunkan confidence threshold.")
+        file_foto = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"])
 
-    a, b = st.columns(2)
-    a.image(pil_image, caption="Foto asli", width="stretch")
-    b.image(overlay, caption="Hasil deteksi", width="stretch")
+if file_foto is None:
+    st.subheader("Cara kerja")
+    kartu([
+        ("#F59E0B", "<b>1. Ambil foto</b>Upload gambar atau jepret langsung dari kamera."),
+        ("#F59E0B", "<b>2. Segmentasi</b>Model menandai bentuk area yang rusak."),
+        ("#F59E0B", "<b>3. Penilaian</b>Luas area menentukan tingkat keparahan."),
+    ])
+    st.subheader("Arti warna hasil")
+    kartu([
+        ("#4CAF50", "<b>Ringan</b>Lubang di bawah 0,5% luas gambar, retak di bawah 0,3%."),
+        ("#FFC107", "<b>Sedang</b>Lubang 0,5% sampai di bawah 2%, retak 0,3% sampai di bawah 1,5%."),
+        ("#F44336", "<b>Berat</b>Lubang mulai 2% luas gambar, retak mulai 1,5%. Kulit buaya memakai batas lubang."),
+    ])
+    st.stop()
 
-    if detections:
-        st.dataframe(
-            [
-                {
-                    "Kelas": d["class"],
-                    "Severity": d["severity"],
-                    "Luas Area (%)": d["area_percent"],
-                    "Confidence": d["confidence"],
-                }
-                for d in detections
-            ],
-            width="stretch",
-        )
-        hasil = io.BytesIO()
-        Image.fromarray(overlay).save(hasil, format="PNG")
-        st.download_button(
-            "Simpan hasil deteksi", hasil.getvalue(), file_name="hasil_deteksi.png",
-            mime="image/png", type="primary", width="stretch",
-        )
+pil_image = ImageOps.exif_transpose(Image.open(file_foto)).convert("RGB")
+
+with st.spinner("Memproses deteksi..."):
+    overlay, summary, detections = process_image(np.array(pil_image), conf_threshold)
+
+st.subheader("Hasil analisis")
+if summary["total_instance"]:
+    per = summary["per_severity"]
+    kartu([
+        ("#60A5FA", f"Total kerusakan<big>{summary['total_instance']}</big>"),
+        ("#4CAF50", f"Ringan<big>{per['Ringan']}</big>"),
+        ("#FFC107", f"Sedang<big>{per['Sedang']}</big>"),
+        ("#F44336", f"Berat<big>{per['Berat']}</big>"),
+    ])
+else:
+    st.info("Tidak ada kerusakan terdeteksi. Coba turunkan confidence threshold.")
+
+a, b = st.columns(2)
+a.image(pil_image, caption="Foto asli", width="stretch")
+b.image(overlay, caption="Hasil deteksi", width="stretch")
+
+if detections:
+    st.dataframe(
+        [
+            {
+                "Kelas": d["class"],
+                "Severity": d["severity"],
+                "Luas Area (%)": d["area_percent"],
+                "Confidence": d["confidence"],
+            }
+            for d in detections
+        ],
+        width="stretch",
+    )
+    hasil = io.BytesIO()
+    Image.fromarray(overlay).save(hasil, format="PNG")
+    st.download_button(
+        "Simpan hasil deteksi", hasil.getvalue(), file_name="hasil_deteksi.png",
+        mime="image/png", type="primary", width="stretch",
+    )
+
+if detections:
+    form_lokasi(file_foto, summary, sumber == "Kamera")
