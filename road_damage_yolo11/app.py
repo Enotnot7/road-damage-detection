@@ -141,67 +141,82 @@ def process_image(image, conf_threshold):
 # =========================================================
 # UI STREAMLIT
 # =========================================================
-st.title("🛣️ Deteksi & Segmentasi Kerusakan Jalan (YOLOv11-Seg)")
-st.caption("Upload gambar jalan untuk mendeteksi kerusakan (pothole/crack) beserta tingkat keparahannya.")
+st.markdown(
+    """
+    <style>
+    .block-container {max-width: 1180px; padding-top: 3.5rem;}
+    h1 {font-weight: 800; letter-spacing: -0.02em;}
+    /* garis marka jalan di bawah judul */
+    .marka {height: 6px; width: 180px; border-radius: 3px; margin: 0 0 1.5rem;
+            background: repeating-linear-gradient(90deg, #F59E0B 0 36px, transparent 36px 52px);}
+    .stButton button, .stDownloadButton button {transition: transform .2s ease, filter .2s ease;}
+    .stButton button:hover, .stDownloadButton button:hover {transform: translateY(-2px); filter: brightness(1.08);}
+    [data-testid="stImage"] img {border-radius: 12px;}
+    @media (prefers-reduced-motion: reduce) {* {transition: none !important;}}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-col1, col2 = st.columns(2)
+st.title("Deteksi kerusakan jalan")
+st.markdown('<div class="marka"></div>', unsafe_allow_html=True)
+st.caption("Upload foto jalan, lalu lihat lokasi kerusakan dan tingkat keparahannya (YOLOv11-Seg). "
+           "Ganti mode terang/gelap lewat menu ⋮ di kanan atas, pilih Settings.")
+
+col1, col2 = st.columns([2, 3], gap="large")
 
 with col1:
-    st.subheader("Upload Gambar Jalan")
-    uploaded_file = st.file_uploader("Pilih gambar", type=["jpg", "jpeg", "png"])
-    conf_threshold = st.slider("Confidence Threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.01)
-    run_button = st.button("🔍 Deteksi & Analisis", type="primary", use_container_width=True)
+    with st.container(border=True):
+        uploaded_file = st.file_uploader("Foto jalan", type=["jpg", "jpeg", "png"])
+        conf_threshold = st.slider(
+            "Confidence threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.01,
+            help="Makin tinggi, hanya deteksi yang makin yakin yang ditampilkan.",
+        )
+        run_button = st.button(
+            "Deteksi kerusakan", type="primary", width="stretch",
+            disabled=uploaded_file is None,
+        )
+
+if uploaded_file is None:
+    with col2:
+        st.info("Belum ada foto. Upload gambar jalan untuk mulai.")
+    st.stop()
+
+pil_image = Image.open(uploaded_file).convert("RGB")
+
+if not run_button:
+    with col2:
+        st.image(pil_image, caption="Foto asli", width="stretch")
+    st.stop()
+
+with col2, st.spinner("Memproses deteksi..."):
+    overlay, summary, detections = process_image(np.array(pil_image), conf_threshold)
 
 with col2:
-    st.subheader("Hasil Deteksi + Mask + Severity")
-    result_placeholder = st.empty()
+    tab_hasil, tab_asli = st.tabs(["Hasil deteksi", "Foto asli"])
+    tab_hasil.image(overlay, width="stretch")
+    tab_asli.image(pil_image, width="stretch")
 
-if uploaded_file is not None:
-    pil_image = Image.open(uploaded_file).convert("RGB")
-    image_np = np.array(pil_image)
+if summary["total_instance"] == 0:
+    st.info("Tidak ada kerusakan terdeteksi. Coba turunkan confidence threshold.")
+    st.stop()
 
-    with col1:
-        st.image(pil_image, caption="Gambar Asli", use_container_width=True)
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Total kerusakan", summary["total_instance"], border=True)
+m2.metric("Keparahan terburuk", summary["severity_keseluruhan"], border=True)
+m3.metric("Kategori berat", summary["per_severity"]["Berat"], border=True)
+m4.metric("Jenis kerusakan", len(summary["per_class"]), border=True)
 
-    if run_button:
-        with st.spinner("Memproses deteksi..."):
-            overlay, summary, detections = process_image(image_np, conf_threshold)
-
-        with col2:
-            st.image(overlay, caption="Hasil Deteksi", use_container_width=True)
-
-        st.markdown("---")
-
-        if summary["total_instance"] == 0:
-            st.info("Tidak ada kerusakan terdeteksi pada gambar ini.")
-        else:
-            st.markdown(
-                f"**Total instance kerusakan terdeteksi:** {summary['total_instance']}  \n"
-                f"**Tingkat keparahan keseluruhan:** {summary['severity_keseluruhan']}"
-            )
-
-            colA, colB = st.columns(2)
-            with colA:
-                st.markdown("**Rincian per kelas:**")
-                for cls, count in summary["per_class"].items():
-                    st.markdown(f"- {cls}: {count} instance")
-            with colB:
-                st.markdown("**Rincian per severity:**")
-                for sev, count in summary["per_severity"].items():
-                    st.markdown(f"- {sev}: {count} instance")
-
-            st.markdown("**Detail Deteksi:**")
-            st.dataframe(
-                [
-                    {
-                        "Kelas": d["class"],
-                        "Severity": d["severity"],
-                        "Luas Area (%)": d["area_percent"],
-                        "Confidence": d["confidence"],
-                    }
-                    for d in detections
-                ],
-                use_container_width=True,
-            )
-else:
-    st.info("Silakan upload gambar jalan terlebih dahulu di panel kiri.")
+st.subheader("Detail deteksi")
+st.dataframe(
+    [
+        {
+            "Kelas": d["class"],
+            "Severity": d["severity"],
+            "Luas Area (%)": d["area_percent"],
+            "Confidence": d["confidence"],
+        }
+        for d in detections
+    ],
+    width="stretch",
+)
