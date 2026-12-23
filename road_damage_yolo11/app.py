@@ -187,8 +187,84 @@ def kartu(isi):
 # LOKASI & PETA
 # =========================================================
 WARNA_PETA = {"Ringan": "#4CAF50", "Sedang": "#FFC107", "Berat": "#F44336"}
-KOLOM = ["waktu", "nama", "lat", "lon", "sumber", "keparahan", "jumlah"]
+KOLOM = ["waktu", "nama", "lat", "lon", "sumber", "keparahan", "jumlah", "luas", "jenis"]
 st.session_state.setdefault("laporan", [])
+
+
+# =========================================================
+# PRIORITAS (SAW) DAN SARAN PENANGANAN
+# =========================================================
+BAHAYA = {"Pothole": 3, "cocodrileSkin": 2, "crack": 1}
+SARAN = {
+    "Pothole": "Lubang: P5 penambalan lubang.",
+    "cocodrileSkin": "Retak kulit buaya: ukur lebar retak. Di bawah 2 mm P2 laburan aspal setempat, di atas 2 mm P5 penambalan.",
+    "crack": "Retak: ukur lebar retak. Di bawah 2 mm P2 laburan aspal setempat, di atas 2 mm P4 pengisian retak.",
+}
+ACUAN = "Kode perbaikan mengacu pada Manual Bina Marga No. 001-02/M/BM/2011."
+BOBOT_AWAL = {"Keparahan": 40, "Luas kerusakan": 25, "Jenis": 20, "Jumlah": 10, "Umur laporan": 5}
+
+
+def saran_penanganan(kelas):
+    return " ".join(SARAN[k] for k in SARAN if k in kelas) or "Periksa di lapangan."
+
+
+def hitung_saw(df, bobot):
+    """SAW: tiap kriteria (benefit) dibagi nilai maksimumnya, lalu dikali bobot."""
+    sekarang = pd.Timestamp(datetime.now(ZoneInfo("Asia/Jakarta"))).tz_localize(None)
+    umur = (sekarang - pd.to_datetime(df.waktu, errors="coerce")).dt.days.fillna(0).clip(lower=0) + 1
+    x = pd.DataFrame({
+        "Keparahan": df.keparahan.map({"Ringan": 1, "Sedang": 2, "Berat": 3}),
+        "Luas kerusakan": df.luas,
+        "Jenis": [max([v for k, v in BAHAYA.items() if k in str(j)], default=0) for j in df.jenis],
+        "Jumlah": df.jumlah,
+        "Umur laporan": umur,
+    }, index=df.index).astype(float)
+    total = sum(bobot.values()) or 1
+    poin = (x / x.max().replace(0, 1)) * pd.Series(bobot) / total * 100
+    return poin.round(1)
+
+
+def halaman_dashboard():
+    st.subheader("Dashboard dan prioritas perbaikan")
+    data = st.session_state.laporan
+    if not data:
+        st.info("Belum ada riwayat. Simpan titik dari menu Deteksi, atau muat CSV di menu Peta.")
+        return
+    df = pd.DataFrame(data).reindex(columns=KOLOM).fillna({"luas": 0, "jenis": ""})
+    kartu([
+        ("#60A5FA", f"Laporan<big>{len(df)}</big>"),
+        ("#A78BFA", f"Total kerusakan<big>{int(df.jumlah.sum())}</big>"),
+        ("#F44336", f"Lokasi berat<big>{int((df.keparahan == 'Berat').sum())}</big>"),
+    ])
+
+    with st.expander("Atur bobot kriteria"):
+        bobot = {k: st.slider(k, 0, 100, v) for k, v in BOBOT_AWAL.items()}
+        st.caption("Bobot dinormalkan ke 100%. Nilai awal adalah asumsi, sesuaikan dengan dasar yang kamu pakai.")
+
+    poin = hitung_saw(df, bobot)
+    antre = df.assign(skor=poin.sum(axis=1).round(1)).sort_values(["skor", "waktu"], ascending=[False, True])
+    antre.insert(0, "prioritas", range(1, len(antre) + 1))
+    antre["saran"] = [saran_penanganan(str(j)) for j in antre.jenis]
+    antre["peta"] = [f"https://www.google.com/maps?q={a},{b}" for a, b in zip(antre.lat, antre.lon)]
+
+    st.markdown("#### Antrean perbaikan (metode SAW)")
+    st.dataframe(
+        antre[["prioritas", "nama", "skor", "keparahan", "jumlah", "luas", "saran", "peta"]],
+        width="stretch", hide_index=True,
+        column_config={
+            "skor": st.column_config.ProgressColumn("Skor", min_value=0, max_value=100, format="%.1f"),
+            "luas": st.column_config.NumberColumn("Luas (%)", format="%.2f"),
+            "saran": st.column_config.TextColumn("Saran penanganan", width="large"),
+            "peta": st.column_config.LinkColumn("Peta", display_text="Buka"),
+        },
+    )
+    st.caption(f"Skor bersifat relatif terhadap laporan yang sedang dimuat. {ACUAN}")
+    st.download_button("Unduh antrean (CSV)", antre.to_csv(index=False),
+                       "antrean_perbaikan.csv", "text/csv", type="primary")
+
+    st.markdown("#### Asal skor tiap lokasi")
+    st.bar_chart(poin.loc[antre.index].set_axis(
+        [f"{n}. {nama}" for n, nama in zip(antre.prioritas, antre.nama)]), horizontal=True, x_label="Poin")
 
 
 def gps_dari_foto(berkas):
@@ -220,7 +296,7 @@ def halaman_peta():
         berkas = st.file_uploader("File CSV", type="csv", label_visibility="collapsed")
         if berkas and st.button("Muat"):
             try:
-                df = pd.read_csv(berkas)[KOLOM].dropna()
+                df = pd.read_csv(berkas).reindex(columns=KOLOM).fillna({"luas": 0, "jenis": ""}).dropna()
                 df = df[df.keparahan.isin(WARNA_PETA) & df.lat.between(-90, 90) & df.lon.between(-180, 180)]
                 lama = st.session_state.laporan
                 st.session_state.laporan = lama + [r for r in df.to_dict("records") if r not in lama]
@@ -238,14 +314,14 @@ def halaman_peta():
     if len(data) > 1:
         peta.fit_bounds([[d["lat"], d["lon"]] for d in data], max_zoom=17)
     st_folium(peta, height=480, use_container_width=True, returned_objects=[], key="peta_semua")
-    df = pd.DataFrame(data)[KOLOM]
+    df = pd.DataFrame(data).reindex(columns=KOLOM)
     st.dataframe(df, width="stretch", hide_index=True)
     st.download_button("Unduh laporan (CSV)", df.to_csv(index=False), "laporan_kerusakan.csv",
                        "text/csv", type="primary")
     st.caption("Titik tersimpan selama halaman ini terbuka. Unduh CSV sebelum menutup atau me-refresh.")
 
 
-def form_lokasi(berkas, summary, dari_kamera):
+def form_lokasi(berkas, summary, dari_kamera, detections):
     st.subheader("Tandai lokasi")
     kunci = berkas.file_id
     if dari_kamera:
@@ -291,6 +367,8 @@ def form_lokasi(berkas, summary, dari_kamera):
             "nama": nama.strip() or "Tanpa nama",
             "lat": round(titik[0], 6), "lon": round(titik[1], 6), "sumber": sumber,
             "keparahan": summary["severity_keseluruhan"], "jumlah": summary["total_instance"],
+            "luas": round(sum(d["area_percent"] for d in detections), 2),
+            "jenis": ", ".join(sorted(summary["per_class"])),
         }
         st.session_state.laporan.append(st.session_state[f"data{kunci}"])
         st.session_state[f"ok{kunci}"] = True
@@ -348,47 +426,6 @@ def halaman_performa():
         jalur = os.path.join(BASE_DIR, nama)
         if os.path.exists(jalur):
             st.image(jalur, caption=judul, width="stretch")
-
-
-def halaman_dashboard():
-    st.subheader("Dashboard dan prioritas perbaikan")
-    data = st.session_state.laporan
-    if not data:
-        st.info("Belum ada riwayat. Simpan titik dari menu Deteksi, atau muat CSV di menu Peta.")
-        return
-    df = pd.DataFrame(data)[KOLOM]
-    kartu([
-        ("#60A5FA", f"Laporan<big>{len(df)}</big>"),
-        ("#A78BFA", f"Total kerusakan<big>{int(df.jumlah.sum())}</big>"),
-        ("#F44336", f"Lokasi berat<big>{int((df.keparahan == 'Berat').sum())}</big>"),
-    ])
-
-    urut = {"Berat": 0, "Sedang": 1, "Ringan": 2}
-    antre = (df.assign(tingkat=df.keparahan.map(urut))
-             .sort_values(["tingkat", "jumlah", "waktu"], ascending=[True, False, True])
-             .drop(columns="tingkat").reset_index(drop=True))
-    antre.insert(0, "prioritas", range(1, len(antre) + 1))
-    antre["peta"] = [f"https://www.google.com/maps?q={a},{b}" for a, b in zip(antre.lat, antre.lon)]
-
-    st.markdown("#### Antrean perbaikan")
-    st.caption("Urutan: keparahan terburuk, lalu jumlah kerusakan terbanyak, lalu laporan paling lama.")
-    saring = st.pills("Tampilkan", list(urut), selection_mode="multi", default=list(urut))
-    tampil = antre[antre.keparahan.isin(saring)]
-    st.dataframe(
-        tampil[["prioritas", "nama", "keparahan", "jumlah", "waktu", "peta"]],
-        width="stretch", hide_index=True,
-        column_config={"peta": st.column_config.LinkColumn("Peta", display_text="Buka")},
-    )
-    st.download_button("Unduh antrean (CSV)", antre.to_csv(index=False),
-                       "antrean_perbaikan.csv", "text/csv", type="primary")
-
-    kiri, kanan = st.columns(2)
-    kiri.markdown("#### Per keparahan")
-    kiri.bar_chart(df.keparahan.value_counts().reindex(list(urut), fill_value=0).rename("Laporan"),
-                   y_label="Laporan")
-    kanan.markdown("#### Laporan per hari")
-    kanan.bar_chart(df.waktu.astype(str).str[:10].value_counts().sort_index().rename("Laporan"),
-                    y_label="Laporan")
 
 
 # =========================================================
@@ -470,6 +507,9 @@ def buat_pdf(asli, hasil, summary, detections, lokasi, pelapor, catatan, conf):
         for i, d in enumerate(detections, 1):
             tabel.row([str(i), aman(NAMA_KELAS.get(d["class"], d["class"])), d["severity"],
                        f"{d['area_percent']:.2f}", f"{d['confidence']:.2f}"])
+
+    judul("Saran penanganan")
+    baris(f"{saran_penanganan(summary['per_class'])} {ACUAN}", 9, "", 4.6)
 
     judul("Metode dan keterbatasan")
     baris(f"Dideteksi otomatis dengan model YOLOv11-Seg (confidence threshold {conf:.2f}). "
@@ -586,5 +626,5 @@ if detections:
     )
 
 if detections:
-    form_lokasi(file_foto, summary, sumber == "Kamera")
+    form_lokasi(file_foto, summary, sumber == "Kamera", detections)
     bagian_pdf(file_foto.file_id, pil_image, Image.fromarray(overlay), summary, detections, conf_threshold)
