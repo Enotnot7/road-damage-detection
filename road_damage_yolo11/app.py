@@ -9,6 +9,7 @@ import numpy as np
 from ultralytics import YOLO
 from PIL import Image, ImageOps
 import folium
+from fpdf import FPDF
 import pandas as pd
 from streamlit_folium import st_folium
 from streamlit_js_eval import get_geolocation
@@ -100,6 +101,7 @@ CLASS_NAMES = model.names
 # =========================================================
 # FUNGSI UTAMA: DETEKSI + OVERLAY MASK + SEVERITY
 # =========================================================
+@st.cache_data(max_entries=20, show_spinner=False)
 def process_image(image, conf_threshold):
     # Pastikan gambar RGB (buang alpha channel kalau ada, PNG transparan dsb.)
     if image.shape[-1] == 4:
@@ -284,12 +286,13 @@ def form_lokasi(berkas, summary, dari_kamera):
     sudah = st.session_state.get(f"ok{kunci}", False)
     if st.button("Sudah tersimpan" if sudah else "Simpan ke peta", type="primary",
                  disabled=sudah or not titik, width="stretch"):
-        st.session_state.laporan.append({
+        st.session_state[f"data{kunci}"] = {
             "waktu": datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%Y-%m-%d %H:%M"),
             "nama": nama.strip() or "Tanpa nama",
             "lat": round(titik[0], 6), "lon": round(titik[1], 6), "sumber": sumber,
             "keparahan": summary["severity_keseluruhan"], "jumlah": summary["total_instance"],
-        })
+        }
+        st.session_state.laporan.append(st.session_state[f"data{kunci}"])
         st.session_state[f"ok{kunci}"] = True
         st.rerun()
 
@@ -388,6 +391,110 @@ def halaman_dashboard():
                     y_label="Laporan")
 
 
+# =========================================================
+# LAPORAN PDF
+# =========================================================
+NAMA_KELAS = {"Pothole": "Lubang", "cocodrileSkin": "Retak kulit buaya", "crack": "Retak"}
+
+
+def buat_pdf(asli, hasil, summary, detections, lokasi, pelapor, catatan, conf):
+    """Susun laporan A4 dan kembalikan sebagai bytes."""
+    aman = lambda t: str(t).encode("latin-1", "replace").decode("latin-1")
+    sekarang = datetime.now(ZoneInfo("Asia/Jakarta"))
+    nomor = f"LKJ-{sekarang:%Y%m%d-%H%M%S}"
+    warna = {"Ringan": (76, 175, 80), "Sedang": (255, 193, 7), "Berat": (244, 67, 54)}
+
+    pdf = FPDF(format="A4")
+    pdf.set_auto_page_break(True, margin=15)
+    pdf.add_page()
+
+    def baris(teks, ukuran=10, gaya="", tinggi=5.5, **opsi):
+        pdf.set_font("Helvetica", gaya, ukuran)
+        pdf.multi_cell(0, tinggi, aman(teks), new_x="LMARGIN", new_y="NEXT", **opsi)
+
+    def judul(teks):
+        pdf.ln(3)
+        baris(teks, 12, "B", 7)
+
+    # Kepala laporan dengan marka jalan
+    pdf.set_fill_color(23, 26, 33)
+    pdf.rect(0, 0, 210, 34, "F")
+    pdf.set_fill_color(251, 191, 36)
+    for x in range(0, 210, 20):
+        pdf.rect(x, 31, 12, 1.4, "F")
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_y(8)
+    baris("LAPORAN KERUSAKAN JALAN", 18, "B", 9)
+    baris(f"No. {nomor}  |  Dibuat {sekarang:%d-%m-%Y %H:%M} WIB", 9)
+    pdf.set_text_color(23, 26, 33)
+    pdf.set_y(40)
+
+    parah = summary["severity_keseluruhan"]
+    pdf.set_fill_color(*warna[parah])
+    pdf.set_text_color(*((255, 255, 255) if parah == "Berat" else (23, 26, 33)))
+    baris(f"Tingkat keparahan: {parah.upper()}  |  {summary['total_instance']} kerusakan", 13, "B", 11,
+          fill=True, align="C")
+    pdf.set_text_color(23, 26, 33)
+
+    judul("Lokasi")
+    if lokasi:
+        baris(f"{lokasi['nama']}\nKoordinat: {lokasi['lat']}, {lokasi['lon']}\n"
+              f"Sumber lokasi: {lokasi['sumber']}  |  Ditandai: {lokasi['waktu']} WIB")
+        pdf.set_text_color(29, 78, 216)
+        pdf.cell(0, 6, "Buka di Google Maps", link=f"https://www.google.com/maps?q={lokasi['lat']},{lokasi['lon']}",
+                 new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(23, 26, 33)
+    else:
+        baris("Lokasi belum ditandai.")
+    baris(f"Pelapor: {pelapor or '-'}")
+    if catatan:
+        baris(f"Catatan: {catatan}")
+
+    judul("Dokumentasi (kiri: foto asli, kanan: hasil deteksi)")
+    atas, terbawah = pdf.get_y(), pdf.get_y()
+    for x, gambar in ((10, asli), (107, hasil)):
+        kecil = gambar.copy()
+        kecil.thumbnail((1200, 1200))
+        berkas = io.BytesIO()
+        kecil.save(berkas, "JPEG", quality=85)
+        skala = min(93 / kecil.width, 90 / kecil.height)
+        pdf.image(berkas, x=x, y=atas, w=kecil.width * skala, h=kecil.height * skala)
+        terbawah = max(terbawah, atas + kecil.height * skala)
+    pdf.set_y(terbawah + 2)
+
+    judul("Rincian deteksi")
+    pdf.set_fill_color(255, 255, 255)
+    pdf.set_font("Helvetica", "", 9)
+    with pdf.table(col_widths=(10, 50, 30, 35, 30), text_align="CENTER") as tabel:
+        tabel.row(["No", "Jenis", "Keparahan", "Luas di foto (%)", "Confidence"])
+        for i, d in enumerate(detections, 1):
+            tabel.row([str(i), aman(NAMA_KELAS.get(d["class"], d["class"])), d["severity"],
+                       f"{d['area_percent']:.2f}", f"{d['confidence']:.2f}"])
+
+    judul("Metode dan keterbatasan")
+    baris(f"Dideteksi otomatis dengan model YOLOv11-Seg (confidence threshold {conf:.2f}). "
+          "Tingkat keparahan dihitung dari persentase luas kerusakan pada foto, bukan ukuran fisik di lapangan, "
+          "sehingga dipengaruhi jarak dan sudut pengambilan. Hasil ini merupakan penyaringan awal dan "
+          "perlu diverifikasi petugas di lokasi.", 8, "", 4.2)
+    return bytes(pdf.output())
+
+
+def bagian_pdf(kunci, asli, hasil, summary, detections, conf):
+    st.subheader("Laporan PDF")
+    lokasi = st.session_state.get(f"data{kunci}")
+    if not lokasi:
+        st.info("Simpan lokasi ke peta dulu supaya alamat titik ikut masuk ke laporan.")
+    pelapor = st.text_input("Nama pelapor (opsional)")
+    catatan = st.text_area("Catatan (opsional)", max_chars=400,
+                           placeholder="Contoh: dekat sekolah, rawan untuk pengendara motor")
+    st.download_button(
+        "Unduh laporan PDF" if lokasi else "Unduh PDF tanpa lokasi",
+        buat_pdf(asli, hasil, summary, detections, lokasi, pelapor.strip(), catatan.strip(), conf),
+        file_name=f"laporan_jalan_{datetime.now(ZoneInfo('Asia/Jakarta')):%Y%m%d_%H%M}.pdf",
+        mime="application/pdf", type="primary", width="stretch",
+    )
+
+
 menu = st.segmented_control("Menu", ["Deteksi", "Peta", "Dashboard", "Performa model"], default="Deteksi",
                             label_visibility="collapsed", width="stretch")
 
@@ -480,3 +587,4 @@ if detections:
 
 if detections:
     form_lokasi(file_foto, summary, sumber == "Kamera")
+    bagian_pdf(file_foto.file_id, pil_image, Image.fromarray(overlay), summary, detections, conf_threshold)
