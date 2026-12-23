@@ -7,3 +7,4 @@ torchvision
 folium
 streamlit-folium
 streamlit-js-eval
+fpdf2
