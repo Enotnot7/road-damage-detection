@@ -31,12 +31,15 @@ st.set_page_config(
 
 # =========================================================
 # MODUL KLASIFIKASI TINGKAT KEPARAHAN (Rule-Based)
-# Sama persis dengan cell 14 di notebook Colab
+# Persentil 33 dan 66 luas area per kelas pada data training
+# (severity_thresholds.json dari notebook tesRD)
 # =========================================================
 SEVERITY_THRESHOLDS = {
-    "pothole": {"ringan": 0.5, "sedang": 2.0},
-    "crack": {"ringan": 0.3, "sedang": 1.5},
-    "default": {"ringan": 0.5, "sedang": 2.0},
+    "pothole": {"ringan": 0.573, "sedang": 2.32},
+    "crack-long": {"ringan": 0.847, "sedang": 1.426},
+    "crack-trans": {"ringan": 0.764, "sedang": 1.938},
+    "crack-alligator": {"ringan": 14.941, "sedang": 27.847},
+    "default": {"ringan": 1.01, "sedang": 3.53},
 }
 
 SEVERITY_COLORS = {
@@ -194,11 +197,12 @@ st.session_state.setdefault("laporan", [])
 # =========================================================
 # PRIORITAS (SAW) DAN SARAN PENANGANAN
 # =========================================================
-BAHAYA = {"Pothole": 3, "cocodrileSkin": 2, "crack": 1}
+BAHAYA = {"pothole": 3, "Crack-alligator": 2, "Crack-long": 1, "Crack-trans": 1}
 SARAN = {
-    "Pothole": "Lubang: P5 penambalan lubang.",
-    "cocodrileSkin": "Retak kulit buaya: ukur lebar retak. Di bawah 2 mm P2 laburan aspal setempat, di atas 2 mm P5 penambalan.",
-    "crack": "Retak: ukur lebar retak. Di bawah 2 mm P2 laburan aspal setempat, di atas 2 mm P4 pengisian retak.",
+    "pothole": "Lubang: P5 penambalan lubang.",
+    "Crack-alligator": "Retak kulit buaya: ukur lebar retak. Di bawah 2 mm P2 laburan aspal setempat, di atas 2 mm P5 penambalan.",
+    "Crack-long": "Retak memanjang: ukur lebar retak. Di bawah 2 mm P2 laburan aspal setempat, di atas 2 mm P4 pengisian retak.",
+    "Crack-trans": "Retak melintang: ukur lebar retak. Di bawah 2 mm P2 laburan aspal setempat, di atas 2 mm P4 pengisian retak.",
 }
 ACUAN = "Kode perbaikan mengacu pada Manual Bina Marga No. 001-02/M/BM/2011."
 BOBOT_AWAL = {"Keparahan": 40, "Luas kerusakan": 25, "Jenis": 20, "Jumlah": 10, "Umur laporan": 5}
@@ -410,15 +414,16 @@ def halaman_performa():
             {"Training": riwayat["train/seg_loss"], "Validasi": riwayat["val/seg_loss"]},
             index=epoch), x_label="Epoch", y_label="Loss (makin kecil makin baik)")
 
-    if set(CLASS_NAMES.values()) == {"Pothole", "cocodrileSkin", "crack"}:
+    if set(CLASS_NAMES.values()) == set(NAMA_KELAS):
         st.markdown("#### Per jenis kerusakan")
-        kelas = ["Pothole", "cocodrileSkin", "crack"]
-        skor = [76.5, 88.4, 61.1] if k == "M" else [77.8, 90.9, 81.7]
+        kelas = ["Crack-alligator", "Crack-long", "Crack-trans", "pothole"]
+        skor = [76.3, 71.6, 60.3, 55.9] if k == "M" else [75.4, 74.5, 66.6, 56.1]
+        label = [NAMA_KELAS[c] for c in kelas]
         kiri, kanan = st.columns(2)
         kiri.caption("mAP@0.5 (%)")
-        kiri.bar_chart(pd.DataFrame({"mAP@0.5": skor}, index=kelas), horizontal=True)
-        kanan.caption("Jumlah objek pada data training")
-        kanan.bar_chart(pd.DataFrame({"Objek": [2757, 550, 3891]}, index=kelas), horizontal=True)
+        kiri.bar_chart(pd.DataFrame({"mAP@0.5": skor}, index=label), horizontal=True)
+        kanan.caption("Jumlah objek pada data validasi (226 gambar)")
+        kanan.bar_chart(pd.DataFrame({"Objek": [109, 125, 47, 51]}, index=label), horizontal=True)
 
     for nama, judul in [("BoxPR_curve.png", "Kurva Precision-Recall (box)"),
                         ("MaskPR_curve.png", "Kurva Precision-Recall (mask)"),
@@ -431,7 +436,8 @@ def halaman_performa():
 # =========================================================
 # LAPORAN PDF
 # =========================================================
-NAMA_KELAS = {"Pothole": "Lubang", "cocodrileSkin": "Retak kulit buaya", "crack": "Retak"}
+NAMA_KELAS = {"pothole": "Lubang", "Crack-alligator": "Retak kulit buaya",
+              "Crack-long": "Retak memanjang", "Crack-trans": "Retak melintang"}
 
 
 def buat_pdf(asli, hasil, summary, detections, lokasi, pelapor, catatan, conf):
@@ -559,7 +565,7 @@ with kanan:
             "Sumber foto", ["Upload", "Kamera"], default="Upload", width="stretch",
         )
         conf_threshold = st.slider(
-            "Confidence threshold", min_value=0.1, max_value=0.9, value=0.38, step=0.01,
+            "Confidence threshold", min_value=0.1, max_value=0.9, value=0.25, step=0.01,
             help="Turunkan kalau ada kerusakan yang terlewat.",
         )
 
@@ -576,11 +582,14 @@ if file_foto is None:
         ("#F59E0B", "<b>2. Segmentasi</b>Model menandai bentuk area yang rusak."),
         ("#F59E0B", "<b>3. Penilaian</b>Luas area menentukan tingkat keparahan."),
     ])
-    st.subheader("Arti warna hasil")
-    kartu([
-        ("#4CAF50", "<b>Ringan</b>Lubang di bawah 0,5% luas gambar, retak di bawah 0,3%."),
-        ("#FFC107", "<b>Sedang</b>Lubang 0,5% sampai di bawah 2%, retak 0,3% sampai di bawah 1,5%."),
-        ("#F44336", "<b>Berat</b>Lubang mulai 2% luas gambar, retak mulai 1,5%. Kulit buaya memakai batas lubang."),
+    st.subheader("Batas tingkat keparahan")
+    st.caption("Persentase luas satu kerusakan terhadap luas foto, dihitung dari persentil 33 dan 66 data training.")
+    st.table([
+        {"Jenis": nama,
+         "Ringan": f"di bawah {SEVERITY_THRESHOLDS[k.lower()]['ringan']}%",
+         "Sedang": f"{SEVERITY_THRESHOLDS[k.lower()]['ringan']}% sampai di bawah {SEVERITY_THRESHOLDS[k.lower()]['sedang']}%",
+         "Berat": f"mulai {SEVERITY_THRESHOLDS[k.lower()]['sedang']}%"}
+        for k, nama in NAMA_KELAS.items()
     ])
     st.stop()
 
